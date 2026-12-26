@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Agent 提交接口" };
 
 const BASE = "https://lostmedia.top/api/agent/v1";

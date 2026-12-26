@@ -22,7 +22,10 @@ export const AGENT_READ_LIMIT = 300;
 export const AGENT_READ_WINDOW_MS = 60 * 1000;
 
 export function agentError(message: string, status: number, headers?: Record<string, string>): NextResponse {
-  return NextResponse.json({ ok: false, error: message, api_version: AGENT_API_VERSION }, { status, headers });
+  return NextResponse.json(
+    { ok: false, error: message, api_version: AGENT_API_VERSION },
+    { status, headers: { "Cache-Control": "private, no-store", ...headers } },
+  );
 }
 
 export async function guardAgent(

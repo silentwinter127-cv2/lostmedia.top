@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AGENT_API_VERSION, agentError, guardAgent } from "@/lib/agentHttp";
 import { createCase, findSimilarCases, listCasesPaged } from "@/lib/repo";
+import { toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,6 +64,6 @@ export async function POST(request: Request) {
     const id = createCase(input, principal.user.id);
     return NextResponse.json({ ok: true, api_version: AGENT_API_VERSION, id }, { status: 201 });
   } catch (error) {
-    return agentError(error instanceof Error ? error.message : "创建失败", 400);
+    return agentError(toErrorMessage(error, "创建失败"), 400);
   }
 }

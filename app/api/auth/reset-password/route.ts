@@ -25,6 +25,9 @@ export async function POST(request: Request) {
   if (!token) {
     return NextResponse.json({ ok: false, error: "缺少重置令牌" }, { status: 400 });
   }
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return NextResponse.json({ ok: false, error: "链接无效或已被使用" }, { status: 400 });
+  }
   if (password.length < 8 || password.length > 128) {
     return NextResponse.json({ ok: false, error: "密码长度需为 8–128 个字符" }, { status: 400 });
   }

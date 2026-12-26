@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { revokeAgentToken } from "@/lib/agentAuth";
 import { guardWrite } from "@/lib/http";
+import { parseId } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,8 +13,8 @@ export async function DELETE(request: Request, context: Context) {
   if ("error" in guarded) return guarded.error;
   const { user } = guarded;
   const { id } = await context.params;
-  const tokenId = Number(id);
-  if (!Number.isInteger(tokenId)) {
+  const tokenId = parseId(id);
+  if (!tokenId) {
     return NextResponse.json({ ok: false, error: "令牌不存在" }, { status: 404 });
   }
   const revoked = revokeAgentToken(user.id, tokenId);

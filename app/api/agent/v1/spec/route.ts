@@ -47,7 +47,8 @@ export async function GET() {
       type: "bearer",
       header: "Authorization: Bearer lmk_xxxxxxxx",
       alternative_header: "X-API-Key: lmk_xxxxxxxx",
-      token_creation: "在 https://lostmedia.top/account 登录后创建 Agent 访问令牌，令牌以 lmk_ 开头，一年有效，可随时吊销。",
+      token_creation:
+        "在 https://lostmedia.top/account 登录后创建 Agent 访问令牌，令牌以 lmk_ 开头，一年有效，可随时吊销；每个账号最多保留 20 个有效令牌，重置或修改密码后全部 Agent 令牌自动失效。",
       notes: "令牌代表所属用户身份，权限、封禁状态与用户账号一致；请勿在公开渠道泄露令牌。",
     },
     rate_limits: {
@@ -212,7 +213,7 @@ export async function GET() {
       {
         method: "GET",
         path: "/cases/{id}/reports/{reportId}",
-        description: "读取报告及修订历史（revisions）。",
+        description: "读取报告及修订历史（revisions）。被管理员隐藏的报告仅作者本人与管理员可读取，其它令牌返回 404。",
       },
       {
         method: "PATCH",
@@ -233,9 +234,9 @@ export async function GET() {
         body: {
           name: "string，必填",
           evidence_type: "enum，见 enums.evidence_types",
-          source_url: "string，可选",
-          archive_url: "string，可选",
-          attachment_url: "string，可选（通常由网页上传接口 /api/uploads 得到）",
+          source_url: "string，可选，仅支持 http(s) 链接",
+          archive_url: "string，可选，仅支持 http(s) 链接",
+          attachment_url: "string，可选（通常由网页上传接口 /api/uploads 得到的 /api/files/{id} 地址，或 http(s) 链接）",
           captured_at: "string，可选",
           description: "string，可选",
           evidence_status: "enum，default unverified",

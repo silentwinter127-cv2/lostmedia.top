@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { guardWrite } from "@/lib/http";
 import { canManageBranch, getBranchRow } from "@/lib/permissions";
 import { updateBranch } from "@/lib/repo";
+import { parseId, toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,13 +11,13 @@ type Context = { params: Promise<{ id: string; branchId: string }> };
 
 export async function PATCH(request: Request, context: Context) {
   const { id, branchId } = await context.params;
-  const caseId = Number(id);
-  const bId = Number(branchId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(bId)) {
+  const caseId = parseId(id);
+  const bId = parseId(branchId);
+  if (!caseId || !bId) {
     return NextResponse.json({ ok: false, error: "分支不存在" }, { status: 404 });
   }
   const guarded = await guardWrite(request);
-  if (guarded.error) return guarded.error;
+  if ("error" in guarded) return guarded.error;
   const { user, body } = guarded;
   const branch = getBranchRow(bId);
   if (!branch || Number(branch.case_id) !== caseId) {
@@ -41,7 +42,7 @@ export async function PATCH(request: Request, context: Context) {
     return NextResponse.json({ ok: true });
   } catch (error) {
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "更新分支失败" },
+      { ok: false, error: toErrorMessage(error, "更新分支失败") },
       { status: 400 },
     );
   }

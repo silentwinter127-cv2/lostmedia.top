@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { guardWrite } from "@/lib/http";
 import { canDeleteCaseGroup } from "@/lib/permissions";
 import { deleteCaseGroup, getCaseGroup } from "@/lib/repo";
+import { parseId } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,9 +11,9 @@ type Context = { params: Promise<{ id: string; groupId: string }> };
 
 export async function DELETE(request: Request, context: Context) {
   const { id, groupId } = await context.params;
-  const caseId = Number(id);
-  const gid = Number(groupId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(gid)) {
+  const caseId = parseId(id);
+  const gid = parseId(groupId);
+  if (!caseId || !gid) {
     return NextResponse.json({ ok: false, error: "群组不存在" }, { status: 404 });
   }
   const guarded = await guardWrite(request, 8 * 1024);

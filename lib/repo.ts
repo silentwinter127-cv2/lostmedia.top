@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getDb, nowIso } from "./db";
+import { getDb, nowIso, withTransaction } from "./db";
+import { ValidationError, isSafeHttpUrl } from "./validation";
 import {
   BRANCH_STATUSES,
   EVIDENCE_STATUSES,
@@ -115,7 +116,7 @@ export type CaseQuery = {
 function caseWhere(query: CaseQuery): { sql: string; params: Param[] } {
   const where: string[] = [];
   const params: Param[] = [];
-  const q = (query.q ?? "").trim();
+  const q = (query.q ?? "").trim().slice(0, 100);
   if (q) {
     const like = `%${q}%`;
     const qSql = `(
@@ -133,15 +134,15 @@ function caseWhere(query: CaseQuery): { sql: string; params: Param[] } {
   }
   if (query.type) {
     where.push("c.media_type = ?");
-    params.push(query.type);
+    params.push(query.type.slice(0, 40));
   }
   if (query.loss) {
     where.push("c.loss_status = ?");
-    params.push(query.loss);
+    params.push(query.loss.slice(0, 40));
   }
   if (query.status) {
     where.push("c.investigation_status = ?");
-    params.push(query.status);
+    params.push(query.status.slice(0, 40));
   }
   return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", params };
 }
@@ -567,7 +568,10 @@ export function findSimilarCases(input: {
 /* ------------------------------------------------------------------ */
 
 function clean(value: unknown, max = 2000): string {
-  return String(value ?? "").trim().slice(0, max);
+  return String(value ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim()
+    .slice(0, max);
 }
 
 function logActivity(
@@ -650,47 +654,49 @@ export type CreateCaseInput = {
 export function createCase(input: CreateCaseInput, userId: number): number {
   const db = getDb();
   const title = clean(input.title, 160);
-  if (title.length < 2) throw new Error("媒体名称至少需要 2 个字符");
+  if (title.length < 2) throw new ValidationError("媒体名称至少需要 2 个字符");
   const description = clean(input.description, 4000);
-  if (!description) throw new Error("请填写媒体描述");
-  if (!isValidOption(MEDIA_TYPES, input.media_type)) throw new Error("请选择有效的媒体类型");
-  if (!isValidOption(LOSS_STATUSES, input.loss_status)) throw new Error("请选择有效的寻回状态");
-  if (!isValidOption(EXISTENCE_STATUSES, input.existence_status)) throw new Error("请选择有效的存在性状态");
+  if (!description) throw new ValidationError("请填写媒体描述");
+  if (!isValidOption(MEDIA_TYPES, input.media_type)) throw new ValidationError("请选择有效的媒体类型");
+  if (!isValidOption(LOSS_STATUSES, input.loss_status)) throw new ValidationError("请选择有效的寻回状态");
+  if (!isValidOption(EXISTENCE_STATUSES, input.existence_status)) throw new ValidationError("请选择有效的存在性状态");
   if (!isValidOption(INVESTIGATION_STATUSES, input.investigation_status)) {
-    throw new Error("请选择有效的调查状态");
+    throw new ValidationError("请选择有效的调查状态");
   }
 
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO cases (title, original_title, media_type, release_info, origin_region, description,
-       loss_status, existence_status, investigation_status, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    title,
-    clean(input.original_title, 160),
-    input.media_type,
-    clean(input.release_info, 80),
-    clean(input.origin_region, 80),
-    description,
-    input.loss_status,
-    input.existence_status,
-    input.investigation_status,
-    userId,
-    now,
-    now
-  );
-  const id = Number(result.lastInsertRowid);
-  run(db, "INSERT INTO case_members (case_id, user_id, role, joined_at) VALUES (?, ?, 'lead', ?)", id, userId, now);
-  logActivity(db, {
-    caseId: id,
-    actorId: userId,
-    action: "创建调查项目",
-    summary: `创建「${title}」调查项目`,
-    targetType: "case",
-    targetId: id,
-    createdAt: now,
+  return withTransaction(db, () => {
+    const result = run(
+      db,
+      `INSERT INTO cases (title, original_title, media_type, release_info, origin_region, description,
+         loss_status, existence_status, investigation_status, owner_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      title,
+      clean(input.original_title, 160),
+      input.media_type,
+      clean(input.release_info, 80),
+      clean(input.origin_region, 80),
+      description,
+      input.loss_status,
+      input.existence_status,
+      input.investigation_status,
+      userId,
+      now,
+      now
+    );
+    const id = Number(result.lastInsertRowid);
+    run(db, "INSERT INTO case_members (case_id, user_id, role, joined_at) VALUES (?, ?, 'lead', ?)", id, userId, now);
+    logActivity(db, {
+      caseId: id,
+      actorId: userId,
+      action: "创建调查项目",
+      summary: `创建「${title}」调查项目`,
+      targetType: "case",
+      targetId: id,
+      createdAt: now,
+    });
+    return id;
   });
-  return id;
 }
 
 export type CreateBranchInput = {
@@ -705,41 +711,43 @@ export type CreateBranchInput = {
 export function createBranch(caseId: number, input: CreateBranchInput, userId: number): number {
   const db = getDb();
   const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", caseId);
-  if (!c) throw new Error("调查项目不存在");
+  if (!c) throw new ValidationError("调查项目不存在");
   const name = clean(input.name, 120);
-  if (!name) throw new Error("请填写分支名称");
+  if (!name) throw new ValidationError("请填写分支名称");
   const status = isValidOption(BRANCH_STATUSES, input.status) ? (input.status as string) : "planned";
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO branches (case_id, name, goal, scope, method, expected_result, lead_id, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    caseId,
-    name,
-    clean(input.goal, 500),
-    clean(input.scope, 500),
-    clean(input.method, 500),
-    clean(input.expected_result, 500),
-    userId,
-    status,
-    now,
-    now
-  );
-  const id = Number(result.lastInsertRowid);
-  run(db, "INSERT INTO branch_members (branch_id, user_id, role, joined_at) VALUES (?, ?, 'lead', ?)", id, userId, now);
-  logActivity(db, {
-    caseId,
-    branchId: id,
-    actorId: userId,
-    action: "创建调查分支",
-    summary: `新建分支「${name}」${input.goal ? `：${clean(input.goal, 200)}` : ""}`,
-    targetType: "branch",
-    targetId: id,
-    createdAt: now,
+  return withTransaction(db, () => {
+    const result = run(
+      db,
+      `INSERT INTO branches (case_id, name, goal, scope, method, expected_result, lead_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      caseId,
+      name,
+      clean(input.goal, 500),
+      clean(input.scope, 500),
+      clean(input.method, 500),
+      clean(input.expected_result, 500),
+      userId,
+      status,
+      now,
+      now
+    );
+    const id = Number(result.lastInsertRowid);
+    run(db, "INSERT INTO branch_members (branch_id, user_id, role, joined_at) VALUES (?, ?, 'lead', ?)", id, userId, now);
+    logActivity(db, {
+      caseId,
+      branchId: id,
+      actorId: userId,
+      action: "创建调查分支",
+      summary: `新建分支「${name}」${input.goal ? `：${clean(input.goal, 200)}` : ""}`,
+      targetType: "branch",
+      targetId: id,
+      createdAt: now,
+    });
+    touchCase(db, caseId, now);
+    notifyCaseSubscribers(db, caseId, userId, "branch", `新建调查分支「${name}」`, `/cases/${caseId}#branch-${id}`);
+    return id;
   });
-  touchCase(db, caseId, now);
-  notifyCaseSubscribers(db, caseId, userId, "branch", `新建调查分支「${name}」`, `/cases/${caseId}#branch-${id}`);
-  return id;
 }
 
 export type CreateReportInput = {
@@ -753,12 +761,12 @@ export type CreateReportInput = {
 export function createReport(caseId: number, input: CreateReportInput, userId: number): number {
   const db = getDb();
   const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", caseId);
-  if (!c) throw new Error("调查项目不存在");
+  if (!c) throw new ValidationError("调查项目不存在");
   const title = clean(input.title, 200);
-  if (!title) throw new Error("请填写报告标题");
+  if (!title) throw new ValidationError("请填写报告标题");
   const body = clean(input.body, 8000);
-  if (Array.from(body).length < 50) throw new Error("正式报告至少需要 50 字");
-  if (!isValidOption(REPORT_CONCLUSIONS, input.conclusion)) throw new Error("请选择有效的调查结论");
+  if (Array.from(body).length < 50) throw new ValidationError("正式报告至少需要 50 字");
+  if (!isValidOption(REPORT_CONCLUSIONS, input.conclusion)) throw new ValidationError("请选择有效的调查结论");
   let branchId: number | null = null;
   if (input.branch_id !== undefined && input.branch_id !== null && String(input.branch_id) !== "") {
     const branch = one<{ id: number }>(
@@ -767,64 +775,66 @@ export function createReport(caseId: number, input: CreateReportInput, userId: n
       Number(input.branch_id),
       caseId
     );
-    if (!branch) throw new Error("所选分支不属于该项目");
+    if (!branch) throw new ValidationError("所选分支不属于该项目");
     branchId = Number(branch.id);
   }
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO reports (case_id, branch_id, author_id, title, body, conclusion, status, version_no, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'published', 1, ?, ?)`,
-    caseId,
-    branchId,
-    userId,
-    title,
-    body,
-    input.conclusion,
-    now,
-    now
-  );
-  const id = Number(result.lastInsertRowid);
-  run(
-    db,
-    "INSERT INTO report_revisions (report_id, version_no, title, body, conclusion, editor_id, created_at, reason) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
-    id,
-    title,
-    body,
-    input.conclusion,
-    userId,
-    now,
-    "初次发布"
-  );
-
-  const evidenceIds = Array.isArray(input.evidence_ids) ? input.evidence_ids : [];
-  for (const raw of evidenceIds) {
-    const evidenceId = Number(raw);
-    if (!Number.isInteger(evidenceId)) continue;
-    const ev = one<{ id: number }>(
+  return withTransaction(db, () => {
+    const result = run(
       db,
-      "SELECT id FROM evidence WHERE id = ? AND case_id = ?",
-      evidenceId,
-      caseId
+      `INSERT INTO reports (case_id, branch_id, author_id, title, body, conclusion, status, version_no, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'published', 1, ?, ?)`,
+      caseId,
+      branchId,
+      userId,
+      title,
+      body,
+      input.conclusion,
+      now,
+      now
     );
-    if (!ev) continue;
-    run(db, "INSERT OR IGNORE INTO report_evidence (report_id, evidence_id) VALUES (?, ?)", id, evidenceId);
-  }
+    const id = Number(result.lastInsertRowid);
+    run(
+      db,
+      "INSERT INTO report_revisions (report_id, version_no, title, body, conclusion, editor_id, created_at, reason) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
+      id,
+      title,
+      body,
+      input.conclusion,
+      userId,
+      now,
+      "初次发布"
+    );
 
-  const conclusionLabel = REPORT_CONCLUSIONS.find((x) => x.value === input.conclusion)?.label ?? input.conclusion;
-  logActivity(db, {
-    caseId,
-    branchId,
-    actorId: userId,
-    action: "发布调查报告",
-    summary: `发布报告「${title}」· 结论：${conclusionLabel}`,
-    targetType: "report",
-    targetId: id,
-    createdAt: now,
+    const evidenceIds = Array.isArray(input.evidence_ids) ? input.evidence_ids : [];
+    for (const raw of evidenceIds) {
+      const evidenceId = Number(raw);
+      if (!Number.isInteger(evidenceId)) continue;
+      const ev = one<{ id: number }>(
+        db,
+        "SELECT id FROM evidence WHERE id = ? AND case_id = ?",
+        evidenceId,
+        caseId
+      );
+      if (!ev) continue;
+      run(db, "INSERT OR IGNORE INTO report_evidence (report_id, evidence_id) VALUES (?, ?)", id, evidenceId);
+    }
+
+    const conclusionLabel = REPORT_CONCLUSIONS.find((x) => x.value === input.conclusion)?.label ?? input.conclusion;
+    logActivity(db, {
+      caseId,
+      branchId,
+      actorId: userId,
+      action: "发布调查报告",
+      summary: `发布报告「${title}」· 结论：${conclusionLabel}`,
+      targetType: "report",
+      targetId: id,
+      createdAt: now,
+    });
+    touchCase(db, caseId, now);
+    notifyCaseSubscribers(db, caseId, userId, "report", `发布调查报告「${title}」`, `/cases/${caseId}#report-${id}`);
+    return id;
   });
-  touchCase(db, caseId, now);
-  notifyCaseSubscribers(db, caseId, userId, "report", `发布调查报告「${title}」`, `/cases/${caseId}#report-${id}`);
-  return id;
 }
 
 export type CreateEvidenceInput = {
@@ -844,16 +854,32 @@ export type CreateEvidenceInput = {
 export function createEvidence(caseId: number, input: CreateEvidenceInput, userId: number): number {
   const db = getDb();
   const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", caseId);
-  if (!c) throw new Error("调查项目不存在");
+  if (!c) throw new ValidationError("调查项目不存在");
   const name = clean(input.name, 200);
-  if (!name) throw new Error("请填写证据名称");
-  if (!isValidOption(EVIDENCE_TYPES, input.evidence_type)) throw new Error("请选择有效的证据类型");
+  if (!name) throw new ValidationError("请填写证据名称");
+  if (!isValidOption(EVIDENCE_TYPES, input.evidence_type)) throw new ValidationError("请选择有效的证据类型");
   const status = isValidOption(EVIDENCE_STATUSES, input.evidence_status)
     ? (input.evidence_status as string)
     : "unverified";
   const visibility = isValidOption(EVIDENCE_VISIBILITIES, input.visibility)
     ? (input.visibility as string)
     : "public";
+  const sourceUrl = clean(input.source_url, 1000);
+  if (sourceUrl && !isSafeHttpUrl(sourceUrl)) {
+    throw new ValidationError("来源链接需要以 http:// 或 https:// 开头");
+  }
+  const archiveUrl = clean(input.archive_url, 1000);
+  if (archiveUrl && !isSafeHttpUrl(archiveUrl)) {
+    throw new ValidationError("存档链接需要以 http:// 或 https:// 开头");
+  }
+  const attachmentUrl = clean(input.attachment_url, 1000);
+  if (
+    attachmentUrl &&
+    !/^\/api\/files\/[1-9]\d{0,9}$/.test(attachmentUrl) &&
+    !isSafeHttpUrl(attachmentUrl)
+  ) {
+    throw new ValidationError("附件链接格式无效，需要是站内附件地址或 http(s) 链接");
+  }
   let branchId: number | null = null;
   if (input.branch_id !== undefined && input.branch_id !== null && String(input.branch_id) !== "") {
     const branch = one<{ id: number }>(
@@ -862,59 +888,61 @@ export function createEvidence(caseId: number, input: CreateEvidenceInput, userI
       Number(input.branch_id),
       caseId
     );
-    if (!branch) throw new Error("所选分支不属于该项目");
+    if (!branch) throw new ValidationError("所选分支不属于该项目");
     branchId = Number(branch.id);
   }
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO evidence (case_id, branch_id, uploader_id, name, evidence_type, source_url, archive_url,
-       attachment_url, captured_at, description, evidence_status, visibility, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    caseId,
-    branchId,
-    userId,
-    name,
-    input.evidence_type,
-    clean(input.source_url, 1000),
-    clean(input.archive_url, 1000),
-    clean(input.attachment_url, 1000),
-    clean(input.captured_at, 40),
-    clean(input.description, 2000),
-    status,
-    visibility,
-    now
-  );
-  const id = Number(result.lastInsertRowid);
-
-  if (input.report_id !== undefined && input.report_id !== null && String(input.report_id) !== "") {
-    const report = one<{ id: number }>(
+  return withTransaction(db, () => {
+    const result = run(
       db,
-      "SELECT id FROM reports WHERE id = ? AND case_id = ?",
-      Number(input.report_id),
-      caseId
+      `INSERT INTO evidence (case_id, branch_id, uploader_id, name, evidence_type, source_url, archive_url,
+         attachment_url, captured_at, description, evidence_status, visibility, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      caseId,
+      branchId,
+      userId,
+      name,
+      input.evidence_type,
+      sourceUrl,
+      archiveUrl,
+      attachmentUrl,
+      clean(input.captured_at, 40),
+      clean(input.description, 2000),
+      status,
+      visibility,
+      now
     );
-    if (report) {
-      run(db, "INSERT OR IGNORE INTO report_evidence (report_id, evidence_id) VALUES (?, ?)", Number(report.id), id);
-    }
-  }
+    const id = Number(result.lastInsertRowid);
 
-  const typeLabel = EVIDENCE_TYPES.find((x) => x.value === input.evidence_type)?.label ?? input.evidence_type;
-  logActivity(db, {
-    caseId,
-    branchId,
-    actorId: userId,
-    action: "上传证据",
-    summary: `上传证据「${name}」（${typeLabel}）`,
-    targetType: "evidence",
-    targetId: id,
-    createdAt: now,
+    if (input.report_id !== undefined && input.report_id !== null && String(input.report_id) !== "") {
+      const report = one<{ id: number }>(
+        db,
+        "SELECT id FROM reports WHERE id = ? AND case_id = ?",
+        Number(input.report_id),
+        caseId
+      );
+      if (report) {
+        run(db, "INSERT OR IGNORE INTO report_evidence (report_id, evidence_id) VALUES (?, ?)", Number(report.id), id);
+      }
+    }
+
+    const typeLabel = EVIDENCE_TYPES.find((x) => x.value === input.evidence_type)?.label ?? input.evidence_type;
+    logActivity(db, {
+      caseId,
+      branchId,
+      actorId: userId,
+      action: "上传证据",
+      summary: `上传证据「${name}」（${typeLabel}）`,
+      targetType: "evidence",
+      targetId: id,
+      createdAt: now,
+    });
+    touchCase(db, caseId, now);
+    if (visibility === "public") {
+      notifyCaseSubscribers(db, caseId, userId, "evidence", `上传证据「${name}」`, `/cases/${caseId}#evidence-${id}`);
+    }
+    return id;
   });
-  touchCase(db, caseId, now);
-  if (visibility === "public") {
-    notifyCaseSubscribers(db, caseId, userId, "evidence", `上传证据「${name}」`, `/cases/${caseId}#evidence-${id}`);
-  }
-  return id;
 }
 
 export type CreateResolutionInput = {
@@ -932,37 +960,39 @@ export type CreateResolutionInput = {
 export function createResolution(caseId: number, input: CreateResolutionInput, userId: number): number {
   const db = getDb();
   const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", caseId);
-  if (!c) throw new Error("调查项目不存在");
+  if (!c) throw new ValidationError("调查项目不存在");
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO resolutions (case_id, found_at, finder, channel, completeness, format_info, versions_note, digitized, public_access, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    caseId,
-    clean(input.found_at, 40),
-    clean(input.finder, 120),
-    clean(input.channel, 300),
-    clean(input.completeness, 500),
-    clean(input.format_info, 500),
-    clean(input.versions_note, 500),
-    input.digitized ? 1 : 0,
-    clean(input.public_access, 500),
-    clean(input.notes, 2000),
-    now
-  );
-  const id = Number(result.lastInsertRowid);
-  run(db, "UPDATE cases SET loss_status = 'found', investigation_status = 'recovered', updated_at = ? WHERE id = ?", now, caseId);
-  logActivity(db, {
-    caseId,
-    actorId: userId,
-    action: "登记寻回结果",
-    summary: "登记寻回结果与归档信息",
-    targetType: "resolution",
-    targetId: id,
-    createdAt: now,
+  return withTransaction(db, () => {
+    const result = run(
+      db,
+      `INSERT INTO resolutions (case_id, found_at, finder, channel, completeness, format_info, versions_note, digitized, public_access, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      caseId,
+      clean(input.found_at, 40),
+      clean(input.finder, 120),
+      clean(input.channel, 300),
+      clean(input.completeness, 500),
+      clean(input.format_info, 500),
+      clean(input.versions_note, 500),
+      input.digitized ? 1 : 0,
+      clean(input.public_access, 500),
+      clean(input.notes, 2000),
+      now
+    );
+    const id = Number(result.lastInsertRowid);
+    run(db, "UPDATE cases SET loss_status = 'found', investigation_status = 'recovered', updated_at = ? WHERE id = ?", now, caseId);
+    logActivity(db, {
+      caseId,
+      actorId: userId,
+      action: "登记寻回结果",
+      summary: "登记寻回结果与归档信息",
+      targetType: "resolution",
+      targetId: id,
+      createdAt: now,
+    });
+    notifyCaseSubscribers(db, caseId, userId, "resolution", "登记了寻回结果", `/cases/${caseId}#resolution`);
+    return id;
   });
-  notifyCaseSubscribers(db, caseId, userId, "resolution", "登记了寻回结果", `/cases/${caseId}#resolution`);
-  return id;
 }
 
 /* ------------------------------------------------------------------ */
@@ -972,63 +1002,69 @@ export function createResolution(caseId: number, input: CreateResolutionInput, u
 export function updateCase(caseId: number, input: CreateCaseInput, userId: number): void {
   const db = getDb();
   const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", caseId);
-  if (!c) throw new Error("调查项目不存在");
+  if (!c) throw new ValidationError("调查项目不存在");
   const title = clean(input.title, 160);
-  if (title.length < 2) throw new Error("媒体名称至少需要 2 个字符");
+  if (title.length < 2) throw new ValidationError("媒体名称至少需要 2 个字符");
   const description = clean(input.description, 4000);
-  if (!description) throw new Error("请填写媒体描述");
-  if (!isValidOption(MEDIA_TYPES, input.media_type)) throw new Error("请选择有效的媒体类型");
-  if (!isValidOption(LOSS_STATUSES, input.loss_status)) throw new Error("请选择有效的寻回状态");
-  if (!isValidOption(EXISTENCE_STATUSES, input.existence_status)) throw new Error("请选择有效的存在性状态");
+  if (!description) throw new ValidationError("请填写媒体描述");
+  if (!isValidOption(MEDIA_TYPES, input.media_type)) throw new ValidationError("请选择有效的媒体类型");
+  if (!isValidOption(LOSS_STATUSES, input.loss_status)) throw new ValidationError("请选择有效的寻回状态");
+  if (!isValidOption(EXISTENCE_STATUSES, input.existence_status)) throw new ValidationError("请选择有效的存在性状态");
   if (!isValidOption(INVESTIGATION_STATUSES, input.investigation_status)) {
-    throw new Error("请选择有效的调查状态");
+    throw new ValidationError("请选择有效的调查状态");
   }
   const now = nowIso();
-  run(
-    db,
-    `UPDATE cases SET title = ?, original_title = ?, media_type = ?, release_info = ?, origin_region = ?,
-       description = ?, loss_status = ?, existence_status = ?, investigation_status = ?, updated_at = ?
-     WHERE id = ?`,
-    title,
-    clean(input.original_title, 160),
-    input.media_type,
-    clean(input.release_info, 80),
-    clean(input.origin_region, 80),
-    description,
-    input.loss_status,
-    input.existence_status,
-    input.investigation_status,
-    now,
-    caseId,
-  );
-  logActivity(db, {
-    caseId,
-    actorId: userId,
-    action: "编辑调查项目",
-    summary: `更新项目信息「${title}」`,
-    targetType: "case",
-    targetId: caseId,
-    createdAt: now,
+  withTransaction(db, () => {
+    run(
+      db,
+      `UPDATE cases SET title = ?, original_title = ?, media_type = ?, release_info = ?, origin_region = ?,
+         description = ?, loss_status = ?, existence_status = ?, investigation_status = ?, updated_at = ?
+       WHERE id = ?`,
+      title,
+      clean(input.original_title, 160),
+      input.media_type,
+      clean(input.release_info, 80),
+      clean(input.origin_region, 80),
+      description,
+      input.loss_status,
+      input.existence_status,
+      input.investigation_status,
+      now,
+      caseId,
+    );
+    logActivity(db, {
+      caseId,
+      actorId: userId,
+      action: "编辑调查项目",
+      summary: `更新项目信息「${title}」`,
+      targetType: "case",
+      targetId: caseId,
+      createdAt: now,
+    });
+    notifyCaseSubscribers(db, caseId, userId, "case", `项目信息已更新：「${title}」`, `/cases/${caseId}`);
   });
-  notifyCaseSubscribers(db, caseId, userId, "case", `项目信息已更新：「${title}」`, `/cases/${caseId}`);
 }
 
 export function deleteCaseDeep(caseId: number): void {
   const db = getDb();
-  run(db, "DELETE FROM report_evidence WHERE report_id IN (SELECT id FROM reports WHERE case_id = ?)", caseId);
-  run(db, "DELETE FROM report_revisions WHERE report_id IN (SELECT id FROM reports WHERE case_id = ?)", caseId);
-  run(db, "DELETE FROM reports WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM evidence WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM branch_members WHERE branch_id IN (SELECT id FROM branches WHERE case_id = ?)", caseId);
-  run(db, "DELETE FROM branches WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM case_members WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM case_relations WHERE from_case_id = ? OR to_case_id = ?", caseId, caseId);
-  run(db, "DELETE FROM case_subscriptions WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM case_groups WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM resolutions WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM activity_logs WHERE case_id = ?", caseId);
-  run(db, "DELETE FROM moderation_reports WHERE target_type = 'case' AND target_id = ?", caseId);
-  run(db, "DELETE FROM cases WHERE id = ?", caseId);
+  withTransaction(db, () => {
+    run(db, "DELETE FROM report_evidence WHERE report_id IN (SELECT id FROM reports WHERE case_id = ?)", caseId);
+    run(db, "DELETE FROM report_revisions WHERE report_id IN (SELECT id FROM reports WHERE case_id = ?)", caseId);
+    run(db, "DELETE FROM reports WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM evidence WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM branch_members WHERE branch_id IN (SELECT id FROM branches WHERE case_id = ?)", caseId);
+    run(db, "DELETE FROM branches WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM case_members WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM case_relations WHERE from_case_id = ? OR to_case_id = ?", caseId, caseId);
+    run(db, "DELETE FROM case_subscriptions WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM case_groups WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM resolutions WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM activity_logs WHERE case_id = ?", caseId);
+    run(db, "DELETE FROM moderation_reports WHERE target_type = 'case' AND target_id = ?", caseId);
+    // 清理指向该项目的通知，避免删除后仍残留标题与失效链接
+    run(db, "DELETE FROM notifications WHERE payload LIKE ? OR payload LIKE ?", `%"/cases/${caseId}"%`, `%"/cases/${caseId}#%`);
+    run(db, "DELETE FROM cases WHERE id = ?", caseId);
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1040,39 +1076,42 @@ export type UpdateBranchInput = Partial<CreateBranchInput>;
 export function updateBranch(branchId: number, input: UpdateBranchInput, userId: number): void {
   const db = getDb();
   const b = one<Branch>(db, "SELECT * FROM branches WHERE id = ?", branchId);
-  if (!b) throw new Error("调查分支不存在");
+  if (!b) throw new ValidationError("调查分支不存在");
   const name = input.name !== undefined ? clean(input.name, 120) : b.name;
-  if (!name) throw new Error("请填写分支名称");
+  if (!name) throw new ValidationError("请填写分支名称");
   let status = b.status;
-  if (input.status !== undefined && isValidOption(BRANCH_STATUSES, input.status)) {
-    if (input.status === "merged") throw new Error("请使用合并分支功能标记已合并");
+  if (input.status !== undefined) {
+    if (!isValidOption(BRANCH_STATUSES, input.status)) throw new ValidationError("无效的分支状态");
+    if (input.status === "merged") throw new ValidationError("请使用合并分支功能标记已合并");
     status = input.status as string;
   }
   const now = nowIso();
-  run(
-    db,
-    `UPDATE branches SET name = ?, goal = ?, scope = ?, method = ?, expected_result = ?, status = ?, updated_at = ?
-     WHERE id = ?`,
-    name,
-    input.goal !== undefined ? clean(input.goal, 500) : b.goal,
-    input.scope !== undefined ? clean(input.scope, 500) : b.scope,
-    input.method !== undefined ? clean(input.method, 500) : b.method,
-    input.expected_result !== undefined ? clean(input.expected_result, 500) : b.expected_result,
-    status,
-    now,
-    branchId,
-  );
-  logActivity(db, {
-    caseId: Number(b.case_id),
-    branchId,
-    actorId: userId,
-    action: "更新调查分支",
-    summary: `更新分支「${name}」`,
-    targetType: "branch",
-    targetId: branchId,
-    createdAt: now,
+  withTransaction(db, () => {
+    run(
+      db,
+      `UPDATE branches SET name = ?, goal = ?, scope = ?, method = ?, expected_result = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      name,
+      input.goal !== undefined ? clean(input.goal, 500) : b.goal,
+      input.scope !== undefined ? clean(input.scope, 500) : b.scope,
+      input.method !== undefined ? clean(input.method, 500) : b.method,
+      input.expected_result !== undefined ? clean(input.expected_result, 500) : b.expected_result,
+      status,
+      now,
+      branchId,
+    );
+    logActivity(db, {
+      caseId: Number(b.case_id),
+      branchId,
+      actorId: userId,
+      action: "更新调查分支",
+      summary: `更新分支「${name}」`,
+      targetType: "branch",
+      targetId: branchId,
+      createdAt: now,
+    });
+    touchCase(db, Number(b.case_id), now);
   });
-  touchCase(db, Number(b.case_id), now);
 }
 
 export function mergeBranch(
@@ -1095,42 +1134,44 @@ export function mergeBranch(
     targetId,
     caseId,
   );
-  if (!src || !dst) throw new Error("分支不存在或不属于该项目");
-  if (sourceId === targetId) throw new Error("不能将分支合并到自身");
-  if (src.status === "merged") throw new Error("该分支已经合并过");
-  if (dst.status === "merged") throw new Error("目标分支已被合并，请选择其他分支");
+  if (!src || !dst) throw new ValidationError("分支不存在或不属于该项目");
+  if (sourceId === targetId) throw new ValidationError("不能将分支合并到自身");
+  if (src.status === "merged") throw new ValidationError("该分支已经合并过");
+  if (dst.status === "merged") throw new ValidationError("目标分支已被合并，请选择其他分支");
   const now = nowIso();
-  run(db, "UPDATE reports SET branch_id = ?, updated_at = ? WHERE case_id = ? AND branch_id = ?", targetId, now, caseId, sourceId);
-  run(db, "UPDATE evidence SET branch_id = ? WHERE case_id = ? AND branch_id = ?", targetId, caseId, sourceId);
-  run(
-    db,
-    `INSERT OR IGNORE INTO branch_members (branch_id, user_id, role, joined_at)
-     SELECT ?, user_id, role, joined_at FROM branch_members WHERE branch_id = ?`,
-    targetId,
-    sourceId,
-  );
-  run(db, "UPDATE branches SET status = 'merged', merged_into = ?, updated_at = ? WHERE id = ?", targetId, now, sourceId);
-  run(db, "UPDATE branches SET updated_at = ? WHERE id = ?", now, targetId);
-  const noteText = clean(note, 300);
-  logActivity(db, {
-    caseId,
-    branchId: targetId,
-    actorId: userId,
-    action: "合并调查分支",
-    summary: `将分支「${src.name}」合并到「${dst.name}」${noteText ? `：${noteText}` : ""}`,
-    targetType: "branch",
-    targetId: sourceId,
-    createdAt: now,
+  withTransaction(db, () => {
+    run(db, "UPDATE reports SET branch_id = ?, updated_at = ? WHERE case_id = ? AND branch_id = ?", targetId, now, caseId, sourceId);
+    run(db, "UPDATE evidence SET branch_id = ? WHERE case_id = ? AND branch_id = ?", targetId, caseId, sourceId);
+    run(
+      db,
+      `INSERT OR IGNORE INTO branch_members (branch_id, user_id, role, joined_at)
+       SELECT ?, user_id, role, joined_at FROM branch_members WHERE branch_id = ?`,
+      targetId,
+      sourceId,
+    );
+    run(db, "UPDATE branches SET status = 'merged', merged_into = ?, updated_at = ? WHERE id = ?", targetId, now, sourceId);
+    run(db, "UPDATE branches SET updated_at = ? WHERE id = ?", now, targetId);
+    const noteText = clean(note, 300);
+    logActivity(db, {
+      caseId,
+      branchId: targetId,
+      actorId: userId,
+      action: "合并调查分支",
+      summary: `将分支「${src.name}」合并到「${dst.name}」${noteText ? `：${noteText}` : ""}`,
+      targetType: "branch",
+      targetId: sourceId,
+      createdAt: now,
+    });
+    touchCase(db, caseId, now);
+    notifyCaseSubscribers(
+      db,
+      caseId,
+      userId,
+      "branch",
+      `分支「${src.name}」已合并到「${dst.name}」`,
+      `/cases/${caseId}#branch-${targetId}`,
+    );
   });
-  touchCase(db, caseId, now);
-  notifyCaseSubscribers(
-    db,
-    caseId,
-    userId,
-    "branch",
-    `分支「${src.name}」已合并到「${dst.name}」`,
-    `/cases/${caseId}#branch-${targetId}`,
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -1161,48 +1202,50 @@ export function updateReport(reportId: number, input: UpdateReportInput, userId:
     "SELECT id, case_id, branch_id, status, version_no FROM reports WHERE id = ?",
     reportId,
   );
-  if (!r) throw new Error("调查报告不存在");
+  if (!r) throw new ValidationError("调查报告不存在");
   const title = clean(input.title, 200);
-  if (!title) throw new Error("请填写报告标题");
+  if (!title) throw new ValidationError("请填写报告标题");
   const body = clean(input.body, 8000);
-  if (Array.from(body).length < 50) throw new Error("正式报告至少需要 50 字");
-  if (!isValidOption(REPORT_CONCLUSIONS, input.conclusion)) throw new Error("请选择有效的调查结论");
+  if (Array.from(body).length < 50) throw new ValidationError("正式报告至少需要 50 字");
+  if (!isValidOption(REPORT_CONCLUSIONS, input.conclusion)) throw new ValidationError("请选择有效的调查结论");
   const versionNo = Number(r.version_no) + 1;
   const now = nowIso();
-  run(
-    db,
-    "UPDATE reports SET title = ?, body = ?, conclusion = ?, version_no = ?, updated_at = ? WHERE id = ?",
-    title,
-    body,
-    input.conclusion,
-    versionNo,
-    now,
-    reportId,
-  );
-  run(
-    db,
-    "INSERT INTO report_revisions (report_id, version_no, title, body, conclusion, editor_id, created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    reportId,
-    versionNo,
-    title,
-    body,
-    input.conclusion,
-    userId,
-    now,
-    clean(input.reason, 300) || "修订报告",
-  );
-  logActivity(db, {
-    caseId: Number(r.case_id),
-    branchId: r.branch_id,
-    actorId: userId,
-    action: "修订调查报告",
-    summary: `修订报告「${title}」至第 ${versionNo} 版${input.reason ? `：${clean(input.reason, 200)}` : ""}`,
-    targetType: "report",
-    targetId: reportId,
-    createdAt: now,
+  withTransaction(db, () => {
+    run(
+      db,
+      "UPDATE reports SET title = ?, body = ?, conclusion = ?, version_no = ?, updated_at = ? WHERE id = ?",
+      title,
+      body,
+      input.conclusion,
+      versionNo,
+      now,
+      reportId,
+    );
+    run(
+      db,
+      "INSERT INTO report_revisions (report_id, version_no, title, body, conclusion, editor_id, created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      reportId,
+      versionNo,
+      title,
+      body,
+      input.conclusion,
+      userId,
+      now,
+      clean(input.reason, 300) || "修订报告",
+    );
+    logActivity(db, {
+      caseId: Number(r.case_id),
+      branchId: r.branch_id,
+      actorId: userId,
+      action: "修订调查报告",
+      summary: `修订报告「${title}」至第 ${versionNo} 版${input.reason ? `：${clean(input.reason, 200)}` : ""}`,
+      targetType: "report",
+      targetId: reportId,
+      createdAt: now,
+    });
+    touchCase(db, Number(r.case_id), now);
+    notifyCaseSubscribers(db, Number(r.case_id), userId, "report", `调查报告「${title}」已修订`, `/cases/${r.case_id}#report-${reportId}`);
   });
-  touchCase(db, Number(r.case_id), now);
-  notifyCaseSubscribers(db, Number(r.case_id), userId, "report", `调查报告「${title}」已修订`, `/cases/${r.case_id}#report-${reportId}`);
   return versionNo;
 }
 
@@ -1210,48 +1253,57 @@ export function deleteReport(reportId: number): void {
   const db = getDb();
   const r = one<{ case_id: number }>(db, "SELECT case_id FROM reports WHERE id = ?", reportId);
   if (!r) return;
-  run(db, "DELETE FROM report_evidence WHERE report_id = ?", reportId);
-  run(db, "DELETE FROM report_revisions WHERE report_id = ?", reportId);
-  run(db, "DELETE FROM reports WHERE id = ?", reportId);
-  run(db, "DELETE FROM moderation_reports WHERE target_type = 'report' AND target_id = ?", reportId);
-  touchCase(db, Number(r.case_id), nowIso());
+  const now = nowIso();
+  withTransaction(db, () => {
+    run(db, "DELETE FROM report_evidence WHERE report_id = ?", reportId);
+    run(db, "DELETE FROM report_revisions WHERE report_id = ?", reportId);
+    run(db, "DELETE FROM reports WHERE id = ?", reportId);
+    run(db, "DELETE FROM moderation_reports WHERE target_type = 'report' AND target_id = ?", reportId);
+    run(db, "DELETE FROM notifications WHERE payload LIKE ?", `%"/cases/${r.case_id}#report-${reportId}"%`);
+    touchCase(db, Number(r.case_id), now);
+  });
 }
 
 export function deleteEvidence(evidenceId: number): void {
   const db = getDb();
   const ev = one<{ case_id: number }>(db, "SELECT case_id FROM evidence WHERE id = ?", evidenceId);
   if (!ev) return;
-  run(db, "DELETE FROM report_evidence WHERE evidence_id = ?", evidenceId);
-  run(db, "DELETE FROM evidence WHERE id = ?", evidenceId);
-  run(db, "DELETE FROM moderation_reports WHERE target_type = 'evidence' AND target_id = ?", evidenceId);
-  touchCase(db, Number(ev.case_id), nowIso());
+  const now = nowIso();
+  withTransaction(db, () => {
+    run(db, "DELETE FROM report_evidence WHERE evidence_id = ?", evidenceId);
+    run(db, "DELETE FROM evidence WHERE id = ?", evidenceId);
+    run(db, "DELETE FROM moderation_reports WHERE target_type = 'evidence' AND target_id = ?", evidenceId);
+    touchCase(db, Number(ev.case_id), now);
+  });
 }
 
 export function setReportStatus(reportId: number, status: string): void {
   const db = getDb();
-  if (!["published", "hidden"].includes(status)) throw new Error("无效的报告状态");
+  if (!["published", "hidden"].includes(status)) throw new ValidationError("无效的报告状态");
   const r = one<{ case_id: number }>(db, "SELECT case_id FROM reports WHERE id = ?", reportId);
-  if (!r) throw new Error("调查报告不存在");
+  if (!r) throw new ValidationError("调查报告不存在");
   const now = nowIso();
-  run(db, "UPDATE reports SET status = ?, updated_at = ? WHERE id = ?", status, now, reportId);
-  if (status === "hidden") {
-    // 隐藏报告时清理引用该报告的订阅通知，避免标题/链接泄露
-    run(
-      db,
-      "DELETE FROM notifications WHERE type = 'report' AND payload LIKE ?",
-      `%/cases/${r.case_id}#report-${reportId}%`,
-    );
-  }
-  logActivity(db, {
-    caseId: Number(r.case_id),
-    actorId: null,
-    action: status === "hidden" ? "隐藏调查报告" : "恢复公开调查报告",
-    summary: `报告 #${reportId} 状态改为 ${status}`,
-    targetType: "report",
-    targetId: reportId,
-    createdAt: now,
+  withTransaction(db, () => {
+    run(db, "UPDATE reports SET status = ?, updated_at = ? WHERE id = ?", status, now, reportId);
+    if (status === "hidden") {
+      // 隐藏报告时清理引用该报告的订阅通知，避免标题/链接泄露
+      run(
+        db,
+        "DELETE FROM notifications WHERE type = 'report' AND payload LIKE ?",
+        `%"/cases/${r.case_id}#report-${reportId}"%`,
+      );
+    }
+    logActivity(db, {
+      caseId: Number(r.case_id),
+      actorId: null,
+      action: status === "hidden" ? "隐藏调查报告" : "恢复公开调查报告",
+      summary: `报告 #${reportId} 状态改为 ${status}`,
+      targetType: "report",
+      targetId: reportId,
+      createdAt: now,
+    });
+    touchCase(db, Number(r.case_id), now);
   });
-  touchCase(db, Number(r.case_id), now);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1348,45 +1400,48 @@ export function createModerationReport(
   userId: number,
 ): number {
   const db = getDb();
-  if (!isValidOption(MODERATION_TARGET_TYPES, input.target_type)) throw new Error("无效的举报对象类型");
-  if (!isValidOption(MODERATION_REASONS, input.reason)) throw new Error("请选择举报原因");
+  if (!isValidOption(MODERATION_TARGET_TYPES, input.target_type)) throw new ValidationError("无效的举报对象类型");
+  if (!isValidOption(MODERATION_REASONS, input.reason)) throw new ValidationError("请选择举报原因");
   const targetId = Number(input.target_id);
-  if (!Number.isInteger(targetId)) throw new Error("无效的举报对象");
+  if (!Number.isInteger(targetId)) throw new ValidationError("无效的举报对象");
   let caseId: number | null = null;
   if (input.target_type === "case") {
     const c = one<{ id: number }>(db, "SELECT id FROM cases WHERE id = ?", targetId);
-    if (!c) throw new Error("被举报的项目不存在");
+    if (!c) throw new ValidationError("被举报的项目不存在");
     caseId = targetId;
   } else if (input.target_type === "report") {
     const r = one<{ id: number; case_id: number }>(db, "SELECT id, case_id FROM reports WHERE id = ?", targetId);
-    if (!r) throw new Error("被举报的报告不存在");
+    if (!r) throw new ValidationError("被举报的报告不存在");
     caseId = Number(r.case_id);
   } else {
     const ev = one<{ id: number; case_id: number }>(db, "SELECT id, case_id FROM evidence WHERE id = ?", targetId);
-    if (!ev) throw new Error("被举报的证据不存在");
+    if (!ev) throw new ValidationError("被举报的证据不存在");
     caseId = Number(ev.case_id);
   }
   const now = nowIso();
-  const result = run(
-    db,
-    "INSERT INTO moderation_reports (target_type, target_id, reporter_id, reason, detail, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)",
-    input.target_type,
-    targetId,
-    userId,
-    input.reason,
-    clean(input.detail, 1000),
-    now,
-  );
-  logActivity(db, {
-    caseId,
-    actorId: userId,
-    action: "提交举报",
-    summary: `举报${labelOf(MODERATION_TARGET_TYPES, input.target_type)} #${targetId}：${labelOf(MODERATION_REASONS, input.reason)}`,
-    targetType: "moderation",
-    targetId: Number(result.lastInsertRowid),
-    createdAt: now,
+  return withTransaction(db, () => {
+    const result = run(
+      db,
+      "INSERT INTO moderation_reports (target_type, target_id, reporter_id, reason, detail, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)",
+      input.target_type,
+      targetId,
+      userId,
+      input.reason,
+      clean(input.detail, 1000),
+      now,
+    );
+    const moderationId = Number(result.lastInsertRowid);
+    logActivity(db, {
+      caseId,
+      actorId: userId,
+      action: "提交举报",
+      summary: `举报${labelOf(MODERATION_TARGET_TYPES, input.target_type)} #${targetId}：${labelOf(MODERATION_REASONS, input.reason)}`,
+      targetType: "moderation",
+      targetId: moderationId,
+      createdAt: now,
+    });
+    return moderationId;
   });
-  return Number(result.lastInsertRowid);
 }
 
 export function listModeration(status?: string): ModerationItem[] {
@@ -1440,7 +1495,7 @@ export function listModerationPage(
 
 export function resolveModeration(id: number, status: string, note: string): void {
   const db = getDb();
-  if (status !== "resolved" && status !== "dismissed") throw new Error("无效的处理结果");
+  if (status !== "resolved" && status !== "dismissed") throw new ValidationError("无效的处理结果");
   run(
     db,
     "UPDATE moderation_reports SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?",
@@ -1489,12 +1544,12 @@ export function isValidUserRole(value: unknown): boolean {
 
 export function setUserRole(userId: number, role: string): void {
   const db = getDb();
-  if (!isValidOption(USER_ROLES, role)) throw new Error("无效的用户角色");
+  if (!isValidOption(USER_ROLES, role)) throw new ValidationError("无效的用户角色");
   const user = one<{ id: number }>(db, "SELECT id FROM users WHERE id = ?", userId);
   if (user && role !== "admin") {
     const admins = Number(one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")?.n ?? 0);
     const target = one<{ role: string }>(db, "SELECT role FROM users WHERE id = ?", userId);
-    if (target?.role === "admin" && admins <= 1) throw new Error("至少需要保留一名平台管理员");
+    if (target?.role === "admin" && admins <= 1) throw new ValidationError("至少需要保留一名平台管理员");
   }
   run(db, "UPDATE users SET role = ? WHERE id = ?", role, userId);
 }
@@ -1558,23 +1613,25 @@ const BAN_FOREVER_UNTIL = "9999-12-31T23:59:59.000Z";
 export function banUser(userId: number, days: number, reason: string): string {
   const db = getDb();
   const user = one<{ id: number; role: string }>(db, "SELECT id, role FROM users WHERE id = ?", userId);
-  if (!user) throw new Error("用户不存在");
+  if (!user) throw new ValidationError("用户不存在");
   if (user.role === "admin") {
     const admins = Number(one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")?.n ?? 0);
-    if (admins <= 1) throw new Error("至少需要保留一名平台管理员");
+    if (admins <= 1) throw new ValidationError("至少需要保留一名平台管理员");
   }
   const d = Number(days);
-  if (!Number.isFinite(d) || d < 0 || d > 36500) throw new Error("无效的封禁时长");
+  if (!Number.isInteger(d) || d < 0 || d > 36500) throw new ValidationError("无效的封禁时长");
   const until = d === 0 ? BAN_FOREVER_UNTIL : new Date(Date.now() + d * 24 * 60 * 60 * 1000).toISOString();
-  run(db, "UPDATE users SET banned_until = ?, banned_reason = ? WHERE id = ?", until, clean(reason, 500), userId);
-  run(db, "DELETE FROM sessions WHERE user_id = ?", userId);
+  withTransaction(db, () => {
+    run(db, "UPDATE users SET banned_until = ?, banned_reason = ? WHERE id = ?", until, clean(reason, 500), userId);
+    run(db, "DELETE FROM sessions WHERE user_id = ?", userId);
+  });
   return until;
 }
 
 export function unbanUser(userId: number): void {
   const db = getDb();
   const user = one<{ id: number }>(db, "SELECT id FROM users WHERE id = ?", userId);
-  if (!user) throw new Error("用户不存在");
+  if (!user) throw new ValidationError("用户不存在");
   run(db, "UPDATE users SET banned_until = '', banned_reason = '' WHERE id = ?", userId);
 }
 
@@ -1613,16 +1670,18 @@ export function listAppealsPage(input: {
 
 export function createAppeal(userId: number, content: string): number {
   const db = getDb();
-  const text = String(content ?? "").trim();
+  const text = String(content ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim();
   const len = Array.from(text).length;
-  if (len < 10) throw new Error("申诉内容至少需要 10 字");
-  if (len > 1500) throw new Error("申诉内容最多 1500 字");
+  if (len < 10) throw new ValidationError("申诉内容至少需要 10 字");
+  if (len > 1500) throw new ValidationError("申诉内容最多 1500 字");
   const open = one<{ id: number }>(
     db,
     "SELECT id FROM appeals WHERE user_id = ? AND status = 'open'",
     userId,
   );
-  if (open) throw new Error("你已有一条待处理的申诉，请等待处理完成");
+  if (open) throw new ValidationError("你已有一条待处理的申诉，请等待处理完成");
   const result = run(
     db,
     "INSERT INTO appeals (user_id, content, status, created_at) VALUES (?, ?, 'open', ?)",
@@ -1635,9 +1694,9 @@ export function createAppeal(userId: number, content: string): number {
 
 export function resolveAppeal(id: number, status: string, note: string): void {
   const db = getDb();
-  if (status !== "resolved" && status !== "dismissed") throw new Error("无效的处理结果");
+  if (status !== "resolved" && status !== "dismissed") throw new ValidationError("无效的处理结果");
   const appeal = one<{ id: number }>(db, "SELECT id FROM appeals WHERE id = ?", id);
-  if (!appeal) throw new Error("申诉不存在");
+  if (!appeal) throw new ValidationError("申诉不存在");
   run(
     db,
     "UPDATE appeals SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?",
@@ -1657,16 +1716,18 @@ const ONLINE_WINDOW_MS = 90 * 1000;
 export function heartbeatPresence(visitorId: string, userId: number | null): void {
   const db = getDb();
   const now = Date.now();
-  run(
-    db,
-    `INSERT INTO presence (visitor_id, user_id, first_seen, last_seen) VALUES (?, ?, ?, ?)
-     ON CONFLICT(visitor_id) DO UPDATE SET user_id = excluded.user_id, last_seen = excluded.last_seen`,
-    visitorId,
-    userId,
-    new Date(now).toISOString(),
-    now,
-  );
-  run(db, "DELETE FROM presence WHERE last_seen < ?", now - ONLINE_WINDOW_MS * 4);
+  withTransaction(db, () => {
+    run(
+      db,
+      `INSERT INTO presence (visitor_id, user_id, first_seen, last_seen) VALUES (?, ?, ?, ?)
+       ON CONFLICT(visitor_id) DO UPDATE SET user_id = excluded.user_id, last_seen = excluded.last_seen`,
+      visitorId,
+      userId,
+      new Date(now).toISOString(),
+      now,
+    );
+    run(db, "DELETE FROM presence WHERE last_seen < ?", now - ONLINE_WINDOW_MS * 4);
+  });
 }
 
 export function getOnlineSummary(): OnlineSummary {
@@ -1741,17 +1802,17 @@ export type CreateCaseGroupInput = {
 
 export function createCaseGroup(caseId: number, input: CreateCaseGroupInput, userId: number): number {
   const db = getDb();
-  if (!getCaseById(caseId)) throw new Error("项目不存在");
+  if (!getCaseById(caseId)) throw new ValidationError("项目不存在");
   const platform = clean(input.platform, 20);
-  if (!isValidOption(GROUP_PLATFORMS, platform)) throw new Error("请选择有效的群组平台");
+  if (!isValidOption(GROUP_PLATFORMS, platform)) throw new ValidationError("请选择有效的群组平台");
   const name = clean(input.name, 80);
-  if (name.length < 2) throw new Error("群组名称至少需要 2 个字");
+  if (name.length < 2) throw new ValidationError("群组名称至少需要 2 个字");
   const identifier = clean(input.identifier, 200);
   const link = clean(input.link, 500);
-  if (!identifier && !link) throw new Error("请至少填写群组编号或加入链接");
-  if (link && !/^https?:\/\//i.test(link)) throw new Error("加入链接需要以 http:// 或 https:// 开头");
+  if (!identifier && !link) throw new ValidationError("请至少填写群组编号或加入链接");
+  if (link && !isSafeHttpUrl(link)) throw new ValidationError("加入链接需要以 http:// 或 https:// 开头");
   if (platform === "qq" && identifier && !/^\d{5,12}$/.test(identifier)) {
-    throw new Error("QQ 群号需要为 5–12 位数字");
+    throw new ValidationError("QQ 群号需要为 5–12 位数字");
   }
   const description = clean(input.description, 500);
   const dup = one<{ id: number }>(
@@ -1763,41 +1824,43 @@ export function createCaseGroup(caseId: number, input: CreateCaseGroupInput, use
     identifier,
     link,
   );
-  if (dup) throw new Error("该调查群组已在本项目中登记");
+  if (dup) throw new ValidationError("该调查群组已在本项目中登记");
   const now = nowIso();
-  const result = run(
-    db,
-    `INSERT INTO case_groups (case_id, platform, name, identifier, link, description, creator_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    caseId,
-    platform,
-    name,
-    identifier,
-    link,
-    description,
-    userId,
-    now,
-  );
-  const groupId = Number(result.lastInsertRowid);
-  logActivity(db, {
-    caseId,
-    actorId: userId,
-    action: "添加调查群组",
-    summary: `${labelOf(GROUP_PLATFORMS, platform)}：${name}${identifier ? `（${identifier}）` : ""}`,
-    targetType: "group",
-    targetId: groupId,
-    createdAt: now,
+  return withTransaction(db, () => {
+    const result = run(
+      db,
+      `INSERT INTO case_groups (case_id, platform, name, identifier, link, description, creator_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      caseId,
+      platform,
+      name,
+      identifier,
+      link,
+      description,
+      userId,
+      now,
+    );
+    const groupId = Number(result.lastInsertRowid);
+    logActivity(db, {
+      caseId,
+      actorId: userId,
+      action: "添加调查群组",
+      summary: `${labelOf(GROUP_PLATFORMS, platform)}：${name}${identifier ? `（${identifier}）` : ""}`,
+      targetType: "group",
+      targetId: groupId,
+      createdAt: now,
+    });
+    notifyCaseSubscribers(
+      db,
+      caseId,
+      userId,
+      "group",
+      `新增调查群组：${labelOf(GROUP_PLATFORMS, platform)} ${name}`,
+      `/cases/${caseId}#groups`,
+    );
+    touchCase(db, caseId, now);
+    return groupId;
   });
-  notifyCaseSubscribers(
-    db,
-    caseId,
-    userId,
-    "group",
-    `新增调查群组：${labelOf(GROUP_PLATFORMS, platform)} ${name}`,
-    `/cases/${caseId}#groups`,
-  );
-  touchCase(db, caseId, now);
-  return groupId;
 }
 
 export function deleteCaseGroup(groupId: number): void {

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
-import path from "node:path";
+import { dataDir, databasePath } from "./paths";
 import { SCHEMA_SQL } from "./schema";
 import { seedIfEmpty } from "./seed";
 
@@ -10,10 +10,11 @@ declare global {
 
 export function getDb(): DatabaseSync {
   if (!globalThis.__lostmediaDb) {
-    const dir = path.join(process.cwd(), "data");
-    fs.mkdirSync(dir, { recursive: true });
-    const db = new DatabaseSync(path.join(dir, "lostmedia.sqlite"));
+    fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(databasePath());
+    db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(SCHEMA_SQL);
     migrate(db);
@@ -21,6 +22,37 @@ export function getDb(): DatabaseSync {
     seedIfEmpty(db);
   }
   return globalThis.__lostmediaDb;
+}
+
+const txDepth = new WeakMap<DatabaseSync, number>();
+
+/** 以 BEGIN IMMEDIATE 包裹多语句写入，异常时回滚；支持嵌套调用（内层复用外层事务）。 */
+export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  const depth = txDepth.get(db) ?? 0;
+  if (depth > 0) {
+    txDepth.set(db, depth + 1);
+    try {
+      return fn();
+    } finally {
+      txDepth.set(db, depth);
+    }
+  }
+  txDepth.set(db, 1);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 事务可能已被 SQLite 自动回滚
+    }
+    throw error;
+  } finally {
+    txDepth.set(db, 0);
+  }
 }
 
 function migrate(db: DatabaseSync): void {

@@ -210,7 +210,7 @@ export default function AccountClient({ email, emailVerified, mailConfigured, to
               maxLength={128}
               required
             />
-            <span className="field-hint">至少 8 个字符。修改后其他设备上的登录会失效。</span>
+            <span className="field-hint">至少 8 个字符。修改后其他设备上的登录与 Agent 令牌会失效。</span>
           </label>
           <div className="form-actions">
             <button type="submit" className="btn btn-primary" disabled={pwBusy}>
@@ -273,7 +273,13 @@ export default function AccountClient({ email, emailVerified, mailConfigured, to
                   <td>{t.name || "agent"}</td>
                   <td>{t.created_at.slice(0, 16).replace("T", " ")}</td>
                   <td>{t.last_used_at ? t.last_used_at.slice(0, 16).replace("T", " ") : "未使用"}</td>
-                  <td>{t.revoked_at ? "已吊销" : "有效"}</td>
+                  <td>
+                    {t.revoked_at
+                      ? "已吊销"
+                      : t.expires_at <= new Date().toISOString()
+                        ? "已过期"
+                        : `有效（至 ${t.expires_at.slice(0, 10)}）`}
+                  </td>
                   <td>
                     {t.revoked_at ? (
                       "—"

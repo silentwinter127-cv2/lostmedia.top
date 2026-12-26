@@ -1,27 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 type State = "loading" | "unsupported" | NotificationPermission;
 
-export default function PushToggle() {
-  const [permission, setPermission] = useState<State>("loading");
+const subscribe = () => () => {};
 
-  useEffect(() => {
-    if (!("Notification" in window)) {
-      setPermission("unsupported");
-      return;
-    }
-    setPermission(window.Notification.permission);
-  }, []);
+function getSnapshot(): State {
+  return "Notification" in window ? window.Notification.permission : "unsupported";
+}
+
+function getServerSnapshot(): State {
+  return "loading";
+}
+
+export default function PushToggle() {
+  const detected = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const [override, setOverride] = useState<State | null>(null);
+  const permission = override ?? detected;
 
   async function request() {
     if (permission === "unsupported" || permission === "loading") return;
     try {
       const result = await window.Notification.requestPermission();
-      setPermission(result);
+      setOverride(result);
     } catch {
-      setPermission("denied");
+      setOverride("denied");
     }
   }
 

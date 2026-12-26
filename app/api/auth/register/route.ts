@@ -3,7 +3,9 @@ import {
   createAccount,
   createEmailToken,
   createSession,
+  destroySessionByToken,
   getAuthUserByUsername,
+  getSessionToken,
   isEmailTaken,
   setSessionCookie,
   VERIFY_TOKEN_TTL_MS,
@@ -45,6 +47,9 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+  if (/[\u0000-\u001f\u007f]/.test(displayName)) {
+    return NextResponse.json({ ok: false, error: "显示名称包含不可用字符" }, { status: 400 });
+  }
   if (displayName.length < 1 || displayName.length > 32) {
     return NextResponse.json({ ok: false, error: "显示名称需为 1–32 个字符" }, { status: 400 });
   }
@@ -75,6 +80,8 @@ export async function POST(request: Request) {
         verificationSent = false;
       }
     }
+    const previousToken = await getSessionToken();
+    if (previousToken) destroySessionByToken(previousToken);
     const session = createSession(user.id);
     await setSessionCookie(session.token, session.expiresAt);
     return NextResponse.json({ ok: true, user, verification_sent: verificationSent }, { status: 201 });

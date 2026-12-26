@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { AGENT_API_VERSION, agentError, guardAgent } from "@/lib/agentHttp";
-import { canEditReport, getReportRow } from "@/lib/permissions";
+import { canEditReport, getReportRow, isAdmin } from "@/lib/permissions";
 import { getReport, listReportRevisions, updateReport } from "@/lib/repo";
+import { parseId, toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,11 +13,16 @@ export async function GET(request: Request, context: Context) {
   const guarded = await guardAgent(request, { write: false });
   if ("error" in guarded) return guarded.error;
   const { id, reportId } = await context.params;
-  const caseId = Number(id);
-  const rid = Number(reportId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(rid)) return agentError("报告不存在", 404);
+  const caseId = parseId(id);
+  const rid = parseId(reportId);
+  if (!caseId || !rid) return agentError("报告不存在", 404);
   const report = getReport(rid);
   if (!report || Number(report.case_id) !== caseId) return agentError("报告不存在", 404);
+  const user = guarded.principal.user;
+  // 被管理员隐藏的报告仅作者与管理员可读取，普通令牌按不存在处理
+  if (report.status !== "published" && !isAdmin(user) && Number(report.author_id) !== user.id) {
+    return agentError("报告不存在", 404);
+  }
   return NextResponse.json({
     ok: true,
     api_version: AGENT_API_VERSION,
@@ -27,9 +33,9 @@ export async function GET(request: Request, context: Context) {
 
 export async function PATCH(request: Request, context: Context) {
   const { id, reportId } = await context.params;
-  const caseId = Number(id);
-  const rid = Number(reportId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(rid)) return agentError("报告不存在", 404);
+  const caseId = parseId(id);
+  const rid = parseId(reportId);
+  if (!caseId || !rid) return agentError("报告不存在", 404);
   const guarded = await guardAgent(request, { write: true });
   if ("error" in guarded) return guarded.error;
   const { principal, body } = guarded;
@@ -53,6 +59,6 @@ export async function PATCH(request: Request, context: Context) {
     );
     return NextResponse.json({ ok: true, api_version: AGENT_API_VERSION, version_no: version });
   } catch (error) {
-    return agentError(error instanceof Error ? error.message : "修订报告失败", 400);
+    return agentError(toErrorMessage(error, "修订报告失败"), 400);
   }
 }

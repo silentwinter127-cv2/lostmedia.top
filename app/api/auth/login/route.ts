@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import {
   createSession,
+  destroySessionByToken,
   getAuthUserByUsername,
+  getSessionToken,
+  hashPassword,
   setSessionCookie,
   verifyPassword,
 } from "@/lib/auth";
@@ -9,6 +12,9 @@ import { clientIp, rateLimit, readJsonBody, sameOrigin } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+// 账号不存在时也执行一次同等成本的 scrypt 校验，降低用户名枚举的时序差异
+const DUMMY_HASH = hashPassword("lostmedia-timing-equalizer");
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) {
@@ -31,8 +37,8 @@ export async function POST(request: Request) {
   if (!username || !password) {
     return NextResponse.json({ ok: false, error: "请输入用户名和密码" }, { status: 400 });
   }
-  const key = `login:user:${ip}:${username.toLowerCase()}`;
-  const userLimit = rateLimit(key, 8, 10 * 60 * 1000);
+  // 按用户名单独限流（不绑定 IP），防止分布式 IP 轮换绕过密码爆破防护
+  const userLimit = rateLimit(`login:user:${username.toLowerCase()}`, 8, 10 * 60 * 1000);
   if (!userLimit.ok) {
     return NextResponse.json(
       { ok: false, error: "尝试次数过多，请稍后再试" },
@@ -41,10 +47,18 @@ export async function POST(request: Request) {
   }
 
   const row = getAuthUserByUsername(username);
-  const valid = row && row.password_hash ? verifyPassword(password, row.password_hash) : false;
+  let valid = false;
+  if (row && row.password_hash) {
+    valid = verifyPassword(password, row.password_hash);
+  } else {
+    verifyPassword(password, DUMMY_HASH);
+  }
   if (!row || !valid) {
     return NextResponse.json({ ok: false, error: "用户名或密码错误" }, { status: 401 });
   }
+  // 登录时轮换会话：注销当前浏览器可能携带的旧会话，再下发新令牌
+  const previousToken = await getSessionToken();
+  if (previousToken) destroySessionByToken(previousToken);
   const session = createSession(row.id);
   await setSessionCookie(session.token, session.expiresAt);
   return NextResponse.json({

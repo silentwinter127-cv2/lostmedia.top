@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import EvidencePreview from "@/components/EvidencePreview";
+import SafeLink from "@/components/SafeLink";
 import Tag from "@/components/Tag";
 import {
   BRANCH_STATUSES,
@@ -306,14 +307,14 @@ export default async function BranchPage({ params }: Props) {
               {ev.source_url || ev.archive_url || ev.attachment_url ? (
                 <div className="evidence-links">
                   {ev.source_url ? (
-                    <a className="link-out" href={ev.source_url} target="_blank" rel="noreferrer noopener">
+                    <SafeLink className="link-out" url={ev.source_url}>
                       来源链接
-                    </a>
+                    </SafeLink>
                   ) : null}
                   {ev.archive_url ? (
-                    <a className="link-out" href={ev.archive_url} target="_blank" rel="noreferrer noopener">
+                    <SafeLink className="link-out" url={ev.archive_url}>
                       存档链接
-                    </a>
+                    </SafeLink>
                   ) : null}
                   {ev.attachment_url ? (
                     <EvidencePreview url={ev.attachment_url} name={ev.name} />

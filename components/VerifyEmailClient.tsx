@@ -6,18 +6,13 @@ import { useEffect, useRef, useState } from "react";
 type State = "loading" | "ok" | "error";
 
 export default function VerifyEmailClient({ token }: { token: string }) {
-  const [state, setState] = useState<State>("loading");
-  const [message, setMessage] = useState("");
+  const [state, setState] = useState<State>(token ? "loading" : "error");
+  const [message, setMessage] = useState(token ? "" : "缺少验证令牌，请从邮件中打开完整链接。");
   const started = useRef(false);
 
   useEffect(() => {
-    if (started.current) return;
+    if (started.current || !token) return;
     started.current = true;
-    if (!token) {
-      setState("error");
-      setMessage("缺少验证令牌，请从邮件中打开完整链接。");
-      return;
-    }
     fetch(`/api/auth/verify-email?token=${encodeURIComponent(token)}`, { cache: "no-store" })
       .then(async (res) => {
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };

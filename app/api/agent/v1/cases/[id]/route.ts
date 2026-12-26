@@ -13,6 +13,7 @@ import {
   listTimeline,
   updateCase,
 } from "@/lib/repo";
+import { parseId, toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,8 +24,8 @@ export async function GET(request: Request, context: Context) {
   const guarded = await guardAgent(request, { write: false });
   if ("error" in guarded) return guarded.error;
   const { id } = await context.params;
-  const caseId = Number(id);
-  if (!Number.isInteger(caseId)) return agentError("项目不存在", 404);
+  const caseId = parseId(id);
+  if (!caseId) return agentError("项目不存在", 404);
   const item = getCaseById(caseId);
   if (!item) return agentError("项目不存在", 404);
   const user = guarded.principal.user;
@@ -44,8 +45,8 @@ export async function GET(request: Request, context: Context) {
 
 export async function PATCH(request: Request, context: Context) {
   const { id } = await context.params;
-  const caseId = Number(id);
-  if (!Number.isInteger(caseId)) return agentError("项目不存在", 404);
+  const caseId = parseId(id);
+  if (!caseId) return agentError("项目不存在", 404);
   const guarded = await guardAgent(request, { write: true });
   if ("error" in guarded) return guarded.error;
   const { principal, body } = guarded;
@@ -74,14 +75,14 @@ export async function PATCH(request: Request, context: Context) {
     );
     return NextResponse.json({ ok: true, api_version: AGENT_API_VERSION });
   } catch (error) {
-    return agentError(error instanceof Error ? error.message : "更新失败", 400);
+    return agentError(toErrorMessage(error, "更新失败"), 400);
   }
 }
 
 export async function DELETE(request: Request, context: Context) {
   const { id } = await context.params;
-  const caseId = Number(id);
-  if (!Number.isInteger(caseId)) return agentError("项目不存在", 404);
+  const caseId = parseId(id);
+  if (!caseId) return agentError("项目不存在", 404);
   const guarded = await guardAgent(request, { write: true });
   if ("error" in guarded) return guarded.error;
   const { principal } = guarded;

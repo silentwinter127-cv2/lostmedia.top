@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { guardWrite } from "@/lib/http";
 import { createReport } from "@/lib/repo";
+import { parseId, toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,8 +10,8 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, context: Context) {
   const { id } = await context.params;
-  const caseId = Number(id);
-  if (!Number.isInteger(caseId)) {
+  const caseId = parseId(id);
+  if (!caseId) {
     return NextResponse.json({ ok: false, error: "项目不存在" }, { status: 404 });
   }
   const guarded = await guardWrite(request, 128 * 1024);
@@ -34,7 +35,7 @@ export async function POST(request: Request, context: Context) {
     return NextResponse.json({ ok: true, id: reportId }, { status: 201 });
   } catch (error) {
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "发布报告失败" },
+      { ok: false, error: toErrorMessage(error, "发布报告失败") },
       { status: 400 }
     );
   }

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { AGENT_API_VERSION, agentError, guardAgent } from "@/lib/agentHttp";
 import { canManageBranch, getBranchRow } from "@/lib/permissions";
-import { getBranch, getCaseById, updateBranch } from "@/lib/repo";
+import { getBranch, updateBranch } from "@/lib/repo";
+import { parseId, toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,9 +13,9 @@ export async function GET(request: Request, context: Context) {
   const guarded = await guardAgent(request, { write: false });
   if ("error" in guarded) return guarded.error;
   const { id, branchId } = await context.params;
-  const caseId = Number(id);
-  const bid = Number(branchId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(bid)) return agentError("分支不存在", 404);
+  const caseId = parseId(id);
+  const bid = parseId(branchId);
+  if (!caseId || !bid) return agentError("分支不存在", 404);
   const branch = getBranch(caseId, bid);
   if (!branch) return agentError("分支不存在", 404);
   return NextResponse.json({ ok: true, api_version: AGENT_API_VERSION, branch });
@@ -22,9 +23,9 @@ export async function GET(request: Request, context: Context) {
 
 export async function PATCH(request: Request, context: Context) {
   const { id, branchId } = await context.params;
-  const caseId = Number(id);
-  const bid = Number(branchId);
-  if (!Number.isInteger(caseId) || !Number.isInteger(bid)) return agentError("分支不存在", 404);
+  const caseId = parseId(id);
+  const bid = parseId(branchId);
+  if (!caseId || !bid) return agentError("分支不存在", 404);
   const guarded = await guardAgent(request, { write: true });
   if ("error" in guarded) return guarded.error;
   const { principal, body } = guarded;
@@ -48,6 +49,6 @@ export async function PATCH(request: Request, context: Context) {
     );
     return NextResponse.json({ ok: true, api_version: AGENT_API_VERSION });
   } catch (error) {
-    return agentError(error instanceof Error ? error.message : "更新分支失败", 400);
+    return agentError(toErrorMessage(error, "更新分支失败"), 400);
   }
 }

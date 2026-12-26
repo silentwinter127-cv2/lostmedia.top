@@ -1,6 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { uploadsDir } from "./paths";
+
+const MAX_OBJECT_BYTES = 8 * 1024 * 1024;
+const STORED_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 export type ObjectStorageConfig = {
   endpoint: string;
@@ -35,7 +39,7 @@ export function isObjectStorageConfigured(): boolean {
 }
 
 function localFilePath(storedName: string): string {
-  return path.join(process.cwd(), "data", "uploads", path.basename(storedName));
+  return path.join(uploadsDir(), path.basename(storedName));
 }
 
 function sha256Hex(data: string | Buffer): string {
@@ -102,9 +106,9 @@ function signS3(
 }
 
 export async function putObject(storedName: string, data: Buffer, contentType: string): Promise<void> {
-  const dir = path.join(process.cwd(), "data", "uploads");
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(localFilePath(storedName), data);
+  if (!STORED_NAME_PATTERN.test(storedName)) throw new Error("非法的存储文件名");
+  await fs.mkdir(uploadsDir(), { recursive: true, mode: 0o700 });
+  await fs.writeFile(localFilePath(storedName), data, { mode: 0o600 });
   const cfg = getStorageConfig();
   if (!cfg) return;
   try {
@@ -113,6 +117,7 @@ export async function putObject(storedName: string, data: Buffer, contentType: s
       method: "PUT",
       headers: signed.headers,
       body: new Uint8Array(data),
+      signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
       console.warn(`[storage] 对象存储上传失败 HTTP ${res.status}，保留本地副本`);
@@ -123,13 +128,25 @@ export async function putObject(storedName: string, data: Buffer, contentType: s
 }
 
 export async function getObject(storedName: string): Promise<Buffer | null> {
+  if (!STORED_NAME_PATTERN.test(storedName)) return null;
   const cfg = getStorageConfig();
   if (cfg) {
     try {
       const signed = signS3(cfg, "GET", storedName);
-      const res = await fetch(signed.url, { method: "GET", headers: signed.headers });
+      const res = await fetch(signed.url, {
+        method: "GET",
+        headers: signed.headers,
+        signal: AbortSignal.timeout(10_000),
+      });
       if (res.ok) {
-        return Buffer.from(await res.arrayBuffer());
+        const declared = Number(res.headers.get("content-length") || "0");
+        if (Number.isFinite(declared) && declared > MAX_OBJECT_BYTES) {
+          console.warn("[storage] 对象存储返回内容超过大小上限，回退本地副本");
+        } else {
+          const buffer = Buffer.from(await res.arrayBuffer());
+          if (buffer.length <= MAX_OBJECT_BYTES) return buffer;
+          console.warn("[storage] 对象存储返回内容超过大小上限，回退本地副本");
+        }
       }
     } catch (err) {
       console.warn("[storage] 对象存储读取异常，回退本地副本:", err instanceof Error ? err.message : err);

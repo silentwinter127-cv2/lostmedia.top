@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { guardWrite } from "@/lib/http";
 import { createCase, findSimilarCases, listCasesPaged } from "@/lib/repo";
+import { toErrorMessage } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -58,7 +59,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, id }, { status: 201 });
   } catch (error) {
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "创建失败" },
+      { ok: false, error: toErrorMessage(error, "创建失败") },
       { status: 400 }
     );
   }

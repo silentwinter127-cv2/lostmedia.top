@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { safeLinkUrl } from "@/lib/validation";
 
 type UnreadResponse = {
   ok?: boolean;
@@ -13,6 +15,7 @@ type UnreadResponse = {
 const SEEN_KEY = "lm_notify_seen_id";
 
 export default function NotificationBell() {
+  const router = useRouter();
   const [unread, setUnread] = useState(0);
 
   const poll = useCallback(async () => {
@@ -54,7 +57,8 @@ export default function NotificationBell() {
             });
             n.onclick = () => {
               n.close();
-              if (item.url) window.location.href = item.url;
+              const target = safeLinkUrl(item.url);
+              if (target && target.startsWith("/")) router.push(target);
             };
           } catch {
             // ignore
@@ -69,16 +73,17 @@ export default function NotificationBell() {
     } catch {
       // 网络波动时静默重试
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    void poll();
+    const first = window.setTimeout(() => void poll(), 0);
     const timer = window.setInterval(() => void poll(), 30_000);
     const onVisible = () => {
       if (document.visibilityState === "visible") void poll();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      window.clearTimeout(first);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };

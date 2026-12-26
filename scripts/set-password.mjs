@@ -23,7 +23,8 @@ if (role && !roles.includes(role)) {
   process.exit(1);
 }
 
-const dbPath = path.join(process.cwd(), "data", "lostmedia.sqlite");
+const dataDir = process.env.LM_DATA_DIR ? path.resolve(process.env.LM_DATA_DIR) : path.join(process.cwd(), "data");
+const dbPath = path.join(dataDir, "lostmedia.sqlite");
 if (!fs.existsSync(dbPath)) {
   console.error(`数据库不存在：${dbPath}。请先访问一次网站初始化数据。`);
   process.exit(1);
@@ -31,6 +32,7 @@ if (!fs.existsSync(dbPath)) {
 
 const db = new DatabaseSync(dbPath);
 db.exec("PRAGMA foreign_keys = ON");
+db.exec("PRAGMA busy_timeout = 5000");
 
 const columns = db.prepare("PRAGMA table_info(users)").all();
 if (!columns.some((c) => c.name === "password_hash")) {
@@ -47,10 +49,23 @@ const salt = crypto.randomBytes(16);
 const hash = crypto.scryptSync(password, salt, 64);
 const stored = `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
 
-if (role) {
-  db.prepare("UPDATE users SET password_hash = ?, role = ? WHERE id = ?").run(stored, role, user.id);
-} else {
-  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(stored, user.id);
+db.exec("BEGIN IMMEDIATE");
+try {
+  if (role) {
+    db.prepare("UPDATE users SET password_hash = ?, role = ? WHERE id = ?").run(stored, role, user.id);
+  } else {
+    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(stored, user.id);
+  }
+  // 重置密码后注销该用户的全部会话与 Agent 令牌
+  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
+  db.prepare("UPDATE agent_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''").run(
+    new Date().toISOString(),
+    user.id,
+  );
+  db.exec("COMMIT");
+} catch (err) {
+  db.exec("ROLLBACK");
+  throw err;
 }
 db.close();
-console.log(`已更新 ${username} 的密码${role ? `，角色设为 ${role}` : ""}。`);
+console.log(`已更新 ${username} 的密码${role ? `，角色设为 ${role}` : ""}，并注销其全部会话与 Agent 令牌。`);

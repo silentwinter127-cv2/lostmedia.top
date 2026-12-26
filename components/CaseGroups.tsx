@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import SafeLink from "@/components/SafeLink";
 import { GROUP_PLATFORMS, formatDate, labelOf } from "@/lib/constants";
 
 export type CaseGroupItem = {
@@ -45,7 +46,7 @@ export default function CaseGroups({ caseId, groups, deletableIds, canAdd }: Pro
         body: JSON.stringify(group),
       });
       if (res.status === 401) {
-        window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
+        router.push(`/login?next=${encodeURIComponent(window.location.pathname)}`);
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -66,7 +67,7 @@ export default function CaseGroups({ caseId, groups, deletableIds, canAdd }: Pro
     try {
       const res = await fetch(`/api/cases/${caseId}/groups/${groupId}`, { method: "DELETE" });
       if (res.status === 401) {
-        window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
+        router.push(`/login?next=${encodeURIComponent(window.location.pathname)}`);
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -97,9 +98,9 @@ export default function CaseGroups({ caseId, groups, deletableIds, canAdd }: Pro
                 <span>登记人：{g.creator_name || "—"}</span>
                 <span>{formatDate(g.created_at)}</span>
                 {g.link ? (
-                  <a className="link-out" href={g.link} target="_blank" rel="noreferrer noopener">
+                  <SafeLink className="link-out" url={g.link}>
                     加入群组 ↗
-                  </a>
+                  </SafeLink>
                 ) : null}
                 {deletableIds.includes(g.id) ? (
                   <button

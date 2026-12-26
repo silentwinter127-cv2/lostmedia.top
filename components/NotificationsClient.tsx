@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { formatDateTime } from "@/lib/constants";
+import { safeLinkUrl } from "@/lib/validation";
 import type { NotificationItem } from "@/lib/types";
 
 function parsePayload(payload: string): { text?: string; url?: string } {
@@ -62,6 +63,10 @@ export default function NotificationsClient({ items }: { items: NotificationItem
       <ul className="row-list">
         {items.map((n) => {
           const payload = parsePayload(n.payload);
+          const targetUrl = (() => {
+            const candidate = safeLinkUrl(payload.url);
+            return candidate && candidate.startsWith("/") ? candidate : null;
+          })();
           const unread = !n.read_at;
           return (
             <li key={n.id} className="row">
@@ -72,9 +77,7 @@ export default function NotificationsClient({ items }: { items: NotificationItem
                   {unread ? <span className="badge badge-solid">未读</span> : null}
                 </div>
                 <div className="row-meta">
-                  {payload.url ? (
-                    <Link href={payload.url}>{payload.url}</Link>
-                  ) : null}
+                  {targetUrl ? <Link href={targetUrl}>{targetUrl}</Link> : null}
                   {unread ? (
                     <>
                       {" "}

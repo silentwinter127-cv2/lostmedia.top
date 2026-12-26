@@ -11,6 +11,7 @@ import {
   REPORT_CONCLUSIONS,
 } from "@/lib/constants";
 
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "使用指南与规范" };
 
 export default function GuidePage() {
