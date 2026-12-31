@@ -1,0 +1,61 @@
+name: Build standalone release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Assemble standalone tarball
+        run: |
+          set -e
+          cd .next/standalone
+          mkdir -p .next
+          cp -a ../static .next/static
+          mkdir -p public
+          cp -a ../../public/. public/
+          mkdir -p scripts
+          cp -a ../../scripts/. scripts/ || true
+          rm -rf data
+          tar -czf "$RUNNER_TEMP/standalone.tar.gz" .
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -e
+          tag="auto-${SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$RUNNER_TEMP/standalone.tar.gz" --clobber
+          else
+            gh release create "$tag" "$RUNNER_TEMP/standalone.tar.gz" \
+              --title "Auto build ${SHA:0:12}" \
+              --notes "Automated standalone build for commit ${SHA}."
+          fi

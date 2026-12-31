@@ -216,7 +216,9 @@ LM_S3_FORCE_PATH_STYLE=1                      # 可选，部分 S3 服务需要
 - 注意：打包 standalone 时，`.next/static` 必须复制到 `.next/standalone/.next/static`（不是 standalone 根下的 `static/`），否则 `/_next/static/*` 会 404 导致样式脚本丢失
 - 同机 Tunnel 仍保留 `files.coreart.top` / `files.coreart.cn` → `localhost:8801` 的相册回源
 
-本地重新发布：`npm run build`，把 `.next/standalone`（复制 `.next/static` 与 `public` 进去，删除其中的 `data/`）打包上传覆盖 `/work/lostmediatop`，再重启 node 进程即可（当前无自动更新，需要手动部署）。
+自动更新：推送到 GitHub `main` 后，GitHub Actions（`.github/workflows/release.yml`）执行 typecheck、build，并把 standalone 产物打成 `standalone.tar.gz` 发布为 Release 资产（tag `auto-<sha 前 12 位>`）；NAS 上的守护脚本 `/work/qqbot/lm-autoupdate.sh` 每 60 秒轮询 `main` 最新提交，下载对应 Release 资产，备份旧版本 `data/` 后切换目录、重启并做健康检查，失败自动回滚。NAS 的 cgroup 内存上限约 1.25GB，因此构建放在 GitHub Actions 上完成，NAS 只做下载和切换。
+
+手动发布（备用）：`npm run build`，把 `.next/standalone`（复制 `.next/static`、`public`、`scripts` 进去，删除其中的 `data/`）打包上传覆盖 `/work/lostmediatop`，再重启 node 进程。
 
 ## 当前阶段的取舍
 
@@ -224,7 +226,7 @@ LM_S3_FORCE_PATH_STYLE=1                      # 可选，部分 S3 服务需要
 - 已接入邮箱验证与找回密码（需配置 SMTP，未配置时注册可跳过、找回密码返回 503）、修改邮箱与密码、浏览器桌面通知、S3 兼容对象存储双写、证据可见性（公开/受限/私密）、自动备份脚本。
 - 已开放公开 Agent 提交接口与个人访问令牌（`/agent`、`/api/agent/v1/*`、`/skill.md`），并可用该接口自动化提交与修订内容。
 - 项目详情页可刊登调查群组（QQ 群、Discord、Telegram、贴吧等，不限于 QQ），群信息由社区成员登记并可自行删除；网页端与 Agent 接口均支持。
-- 账号安全仍为基础：暂无两步验证与第三方登录；封禁与限流状态在进程内存中，服务器重启后重置；SMTP 发送走内置极简客户端，未做重试队列。
+- 账号安全仍为基础：暂无两步验证；已接入微信/QQ 扫码登录与账号绑定（需在环境中配置 `LM_WECHAT_*` / `LM_QQ_*` 后显示按钮）；封禁与限流状态在进程内存中，服务器重启后重置；SMTP 发送走内置极简客户端，未做重试队列。
 - 附件支持图片与 PDF（≤5MB）；证据默认公开，可设为受限（仅项目成员可见）或私密（仅上传者与管理员），上传完成后可修改可见性。
 - 通知目前为站内与浏览器桌面推送，未做邮件/App 推送；报告隐藏后其相关活动与通知会一并隐藏。
 - 部署为单进程 SQLite，默认每日自动备份（保留 14 份），尚未做异地备份；后续可迁移到 PostgreSQL 与对象存储为主存储。
