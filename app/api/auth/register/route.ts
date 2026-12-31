@@ -17,6 +17,7 @@ import {
   sendVerificationEmail,
 } from "@/lib/mail";
 import { clientIp, rateLimit, readJsonBody, sameOrigin } from "@/lib/rateLimit";
+import { bindPendingOAuthFromRequest } from "@/lib/oauth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -84,7 +85,11 @@ export async function POST(request: Request) {
     if (previousToken) destroySessionByToken(previousToken);
     const session = createSession(user.id);
     await setSessionCookie(session.token, session.expiresAt);
-    return NextResponse.json({ ok: true, user, verification_sent: verificationSent }, { status: 201 });
+    const oauthBound = bindPendingOAuthFromRequest(request, user.id);
+    return NextResponse.json(
+      { ok: true, user, verification_sent: verificationSent, oauth_bound: oauthBound },
+      { status: 201 },
+    );
   } catch {
     return NextResponse.json({ ok: false, error: "注册失败，请稍后再试" }, { status: 500 });
   }

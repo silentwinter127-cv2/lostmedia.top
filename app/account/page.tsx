@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import AccountClient from "@/components/AccountClient";
+import OAuthAccounts from "@/components/OAuthAccounts";
 import { getSessionUser } from "@/lib/auth";
 import { listAgentTokens } from "@/lib/agentAuth";
 import { isMailConfigured } from "@/lib/mail";
+import { listOAuthAccounts, oauthStatusList } from "@/lib/oauth";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "账号设置" };
 
-export default async function AccountPage() {
+type PageProps = {
+  searchParams: Promise<{ oauth?: string; oauth_error?: string; provider?: string }>;
+};
+
+export default async function AccountPage({ searchParams }: PageProps) {
   const user = await getSessionUser();
   if (!user) {
     return (
@@ -26,6 +32,24 @@ export default async function AccountPage() {
       </div>
     );
   }
+
+  const sp = await searchParams;
+  const provider = typeof sp.provider === "string" ? sp.provider : "";
+  const providerText = provider === "wechat" ? "微信" : provider === "qq" ? "QQ" : "第三方";
+  const oauthError = typeof sp.oauth_error === "string" ? sp.oauth_error : "";
+  const errorText =
+    oauthError === "bound_other"
+      ? `该${providerText}账号已绑定其他站点账号。`
+      : oauthError === "session"
+        ? "登录状态已失效，请重新登录后再绑定。"
+        : "";
+
+  const accounts = listOAuthAccounts(user.id).map((item) => ({
+    provider: item.provider,
+    nickname: item.nickname,
+    created_at: item.created_at,
+  }));
+
   return (
     <div className="container page-body">
       <div className="page-head">
@@ -36,12 +60,23 @@ export default async function AccountPage() {
           </p>
         </div>
       </div>
+      {sp.oauth === "bound" ? (
+        <div className="notice">
+          <p>{providerText}账号绑定成功。</p>
+        </div>
+      ) : null}
+      {errorText ? (
+        <div className="notice notice-error">
+          <p>{errorText}</p>
+        </div>
+      ) : null}
       <AccountClient
         email={user.email ?? ""}
         emailVerified={Boolean(user.email_verified)}
         mailConfigured={isMailConfigured()}
         tokens={listAgentTokens(user.id)}
       />
+      <OAuthAccounts accounts={accounts} providers={oauthStatusList()} />
     </div>
   );
 }

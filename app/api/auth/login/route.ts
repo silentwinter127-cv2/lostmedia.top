@@ -9,6 +9,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { clientIp, rateLimit, readJsonBody, sameOrigin } from "@/lib/rateLimit";
+import { bindPendingOAuthFromRequest } from "@/lib/oauth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,8 +62,10 @@ export async function POST(request: Request) {
   if (previousToken) destroySessionByToken(previousToken);
   const session = createSession(row.id);
   await setSessionCookie(session.token, session.expiresAt);
+  const oauthBound = bindPendingOAuthFromRequest(request, row.id);
   return NextResponse.json({
     ok: true,
+    oauth_bound: oauthBound,
     user: {
       id: row.id,
       username: row.username,

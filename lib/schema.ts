@@ -255,4 +255,38 @@ CREATE INDEX IF NOT EXISTS idx_appeals_status ON appeals(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_appeals_user ON appeals(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_email_tokens_user ON email_tokens(user_id, type);
 CREATE INDEX IF NOT EXISTS idx_email_tokens_hash ON email_tokens(token_hash);
+CREATE TABLE IF NOT EXISTS oauth_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  openid TEXT NOT NULL,
+  unionid TEXT NOT NULL DEFAULT '',
+  user_id INTEGER NOT NULL,
+  nickname TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(provider, openid)
+);
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'login',
+  user_id INTEGER,
+  next_url TEXT NOT NULL DEFAULT '/workspace',
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_pending (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  openid TEXT NOT NULL,
+  unionid TEXT NOT NULL DEFAULT '',
+  nickname TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
+  next_url TEXT NOT NULL DEFAULT '/workspace',
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user ON oauth_accounts(user_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_states_exp ON oauth_states(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_pending_exp ON oauth_pending(expires_at);
 `;

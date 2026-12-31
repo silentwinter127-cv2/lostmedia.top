@@ -96,6 +96,27 @@ LM_APP_URL=https://lostmedia.top
 - 通知中心 `/notifications` 每 15 秒轮询 `/api/notifications/unread` 未读数，页面头部铃铛显示角标
 - 可开启浏览器桌面通知（Notification API，需要页面保持打开并授权）；浏览器不支持时给出提示
 
+## 微信 / QQ 扫码登录
+
+未配置时登录页不显示第三方登录按钮，`/account` 显示“管理员尚未配置”。配置以下环境变量并重启后自动启用：
+
+```
+# 微信开放平台「网站应用」
+LM_WECHAT_APP_ID=...
+LM_WECHAT_APP_SECRET=...
+# QQ 互联「网站应用」
+LM_QQ_APP_ID=...
+LM_QQ_APP_KEY=...
+# 可选：站点对外地址（默认取请求来源），用于生成回调地址
+LM_APP_URL=https://lostmedia.top
+```
+
+- 回调地址：`https://lostmedia.top/api/auth/oauth/wechat/callback` 与 `https://lostmedia.top/api/auth/oauth/qq/callback`，需要分别填到微信开放平台与 QQ 互联的网站应用配置里
+- 登录页出现“微信扫码登录 / QQ 扫码登录”按钮；已登录用户在 `/account` 的「第三方登录」区块绑定或解绑（至少保留一种登录方式：密码或其他第三方）
+- 首次用未绑定的微信/QQ 扫码登录时，会生成 15 分钟有效的一次性票据并跳转到登录页，用户登录已有账号或注册新账号后自动完成绑定
+- OAuth 状态参数存 `oauth_states`（10 分钟有效，一次性消费），未绑定票据存 `oauth_pending`，绑定关系存 `oauth_accounts(provider, openid)`（唯一）；状态、票据与绑定关系均在服务端校验
+- `LM_WECHAT_AUTHORIZE_BASE`、`LM_WECHAT_API_BASE`、`LM_QQ_AUTHORIZE_BASE`、`LM_QQ_API_BASE` 可在本地测试时指向模拟服务，线上不要设置
+
 ## 对象存储与敏感证据
 
 - 证据新增可见性字段 `visibility`：`public`（所有人）、`restricted`（登录且为项目成员/负责人/管理员）、`private`（仅上传者与管理员）
