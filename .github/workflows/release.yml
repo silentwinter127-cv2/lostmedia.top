@@ -46,6 +46,8 @@ jobs:
           mkdir -p scripts
           cp -a ../../scripts/. scripts/ || true
           rm -rf data
+          # 本应用未使用 next/image，去掉 traced 的 sharp 多平台二进制以缩小发布包
+          rm -rf node_modules/@img node_modules/sharp node_modules/detect-libc node_modules/@emnapi node_modules/semver
           tar -czf "$RUNNER_TEMP/standalone.tar.gz" .
 
       - name: Publish release asset
